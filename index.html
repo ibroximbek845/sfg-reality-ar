@@ -12,27 +12,28 @@
 
   <link rel="stylesheet" href="style.css" />
 
-  <!-- 3D Engine (Three.js) -->
+  <!-- 3D Engine + GLB Model Loader -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <!-- Reliable Internet Multiplayer (MQTT over WebSockets - works on all 4G/WiFi) -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+  <!-- Global Internet Multiplayer -->
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
-  <!-- Fast AI Human Body Detection -->
+  <!-- AI Body Detection -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
 </head>
 <body>
 
   <!-- SPLASH SCREEN -->
   <div id="splash-screen">
-    <img src="icon.svg" width="110" height="110" alt="SFG Logo" class="splash-logo" />
+    <img src="icon.svg" width="100" height="100" alt="SFG Logo" class="splash-logo" />
     <h2>SFG: REALITY OPS</h2>
-    <p>CONNECTING TACTICAL SERVERS...</p>
+    <p>CONNECTING COMBAT NETWORK...</p>
   </div>
 
   <!-- MAIN MENU LOBBY -->
   <div id="lobby-screen" class="screen active">
     <div class="lobby-card">
       <div class="top-bar-brand">
-        <span class="badge">REAL-WORLD AR SHOOTER</span>
+        <span class="badge">TACTICAL AR COMBAT</span>
         <span id="net-badge" class="net-pill">SERVER: Connecting...</span>
       </div>
       <h1>SPECIAL FORCES <span>REALITY OPS</span></h1>
@@ -40,12 +41,12 @@
       <div class="lobby-grid">
         <div class="panel-box">
           <div class="form-group">
-            <label>CALLSIGN (NICKNAME)</label>
+            <label>CALLSIGN</label>
             <input type="text" id="player-name" value="Ghost01" maxlength="14" />
           </div>
 
           <div class="form-group">
-            <label>SELECT SQUAD</label>
+            <label>SQUAD</label>
             <div class="team-select">
               <button type="button" class="team-btn active" data-team="SF" id="btn-sf">SPECIAL FORCES</button>
               <button type="button" class="team-btn" data-team="TR" id="btn-tr">TERRORISTS</button>
@@ -59,31 +60,31 @@
         </div>
 
         <div class="panel-box">
-          <label>CREATE OR JOIN ROOM (INTERNET)</label>
-          <input type="text" id="create-code-input" placeholder="ENTER CUSTOM CODE (e.g. 1234)" maxlength="8" style="margin-bottom:8px;" />
+          <label>CREATE OR JOIN ROOM</label>
+          <input type="text" id="create-code-input" placeholder="CUSTOM CODE (e.g. 1234)" maxlength="8" style="margin-bottom:8px;" />
           <button type="button" id="host-btn" class="btn-primary">CREATE ROOM</button>
 
-          <div class="divider-line">OR JOIN FRIEND'S ROOM</div>
+          <div class="divider-line">JOIN FRIEND</div>
 
           <div class="join-row">
             <input type="text" id="join-code-input" placeholder="ROOM CODE" maxlength="8" />
             <button type="button" id="join-btn" class="btn-accent">JOIN ROOM</button>
           </div>
 
-          <button type="button" id="solo-btn" class="btn-solo">SOLO TRAINING (OFFLINE TEST)</button>
+          <button type="button" id="solo-btn" class="btn-solo">SOLO TRAINING</button>
           <p id="lobby-status" class="status-text"></p>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- ROOM WAITING LOBBY (SEE JOINED PLAYERS BEFORE START) -->
+  <!-- WAITING ROOM LOBBY -->
   <div id="room-screen" class="screen">
     <div class="room-card">
       <div class="room-header">
         <div>
-          <span class="badge">TACTICAL BRIEFING ROOM</span>
-          <h2>ROOM CODE: <span id="display-room-code">1234</span></h2>
+          <span class="badge">SQUAD BRIEFING</span>
+          <h2>ROOM: <span id="display-room-code">1234</span></h2>
         </div>
         <button type="button" id="leave-room-btn" class="btn-secondary" style="width:auto;padding:8px 14px;">LEAVE</button>
       </div>
@@ -102,7 +103,7 @@
       <div class="room-footer">
         <button type="button" id="switch-team-room" class="btn-secondary" style="width:auto;padding:10px 16px;">SWITCH TEAM</button>
         <button type="button" id="start-match-btn" class="btn-primary" style="margin:0;flex:1;">START BATTLE</button>
-        <div id="waiting-host-msg" class="hidden" style="color:#fbbf24;font-size:13px;font-weight:700;">Waiting for Host to start...</div>
+        <div id="waiting-host-msg" class="hidden" style="color:#fbbf24;font-size:12px;font-weight:700;">Waiting for Host...</div>
       </div>
     </div>
   </div>
@@ -127,7 +128,7 @@
     <canvas id="three-canvas"></canvas>
     <canvas id="ar-canvas"></canvas>
 
-    <!-- AWP Sniper Scope Overlay -->
+    <!-- AWP Sniper Scope -->
     <div id="sniper-scope-overlay" class="hidden">
       <div class="scope-hole">
         <div class="scope-h"></div>
@@ -140,12 +141,12 @@
     <div id="rotate-warning" class="hidden">
       <div class="rotate-box">
         <div class="rotate-icon">↻</div>
-        <h3>ROTATE PHONE TO LANDSCAPE</h3>
-        <p>Hold horizontally to play</p>
+        <h3>ROTATE TO LANDSCAPE</h3>
+        <p>Hold horizontally for combat</p>
       </div>
     </div>
 
-    <!-- TOP HUD: INFO + COMPASS + SCOREBOARD + RADAR -->
+    <!-- TOP HUD -->
     <div class="hud-top">
       <div class="top-left-info">
         <div id="hud-room">ROOM 1234</div>
@@ -154,11 +155,7 @@
       </div>
 
       <div class="top-center-cluster">
-        <!-- CODM/PUBG Compass Strip -->
-        <div class="compass-bar">
-          <span id="compass-text">N 0°</span>
-        </div>
-        <!-- Scoreboard -->
+        <div class="compass-bar"><span id="compass-text">N 0°</span></div>
         <div class="scoreboard-box">
           <div class="score-team sf-score">SF <span id="score-sf">0</span></div>
           <div class="score-timer" id="match-timer">00:00</div>
@@ -167,23 +164,25 @@
       </div>
 
       <div class="radar-wrap">
-        <canvas id="radar-canvas" width="90" height="90"></canvas>
+        <canvas id="radar-canvas" width="88" height="88"></canvas>
         <div id="gps-info">±5m</div>
       </div>
     </div>
 
-    <!-- Killfeed & Healing Progress -->
     <div id="killfeed"></div>
+
+    <!-- Healing Progress -->
     <div id="heal-overlay" class="hidden">
       <div class="heal-box">
-        <div class="heal-title">➕ USING MEDKIT... <span id="heal-sec">3.5s</span></div>
+        <div class="heal-title">APPLYING MEDKIT... <span id="heal-sec">3.5s</span></div>
         <div class="heal-track"><div id="heal-bar"></div></div>
-        <small>Cannot fire while healing</small>
+        <small>Weapons locked</small>
       </div>
     </div>
 
+    <!-- Free Fire Floating Damage & Hit FX -->
     <div id="dmg-numbers"></div>
-    <div id="hit-marker" class="hidden">✕</div>
+    <div id="hit-marker" class="hidden"></div>
     <div id="damage-flash" class="hidden"></div>
     <div id="flashbang-fx" class="hidden"></div>
 
@@ -196,53 +195,70 @@
       <div class="ch-dot"></div>
     </div>
 
-    <!-- LEFT CONTROLS: AIM, MEDKIT, GRENADE (HOLD FOR ARC), FLASH + HP + 3 WEAPON SLOTS -->
+    <!-- FREE FIRE STYLE BOTTOM-CENTER HP & EP BAR -->
+    <div class="ff-hp-container">
+      <div class="ff-ep-track"><div id="ep-bar" style="width:100%"></div></div>
+      <div class="ff-hp-track">
+        <div id="hp-bar" style="width:100%"></div>
+        <span id="hp-text">HP 100 / 100</span>
+      </div>
+    </div>
+
+    <!-- LEFT TACTICAL CIRCULAR BUTTONS (CLEAN SVG ICONS - NO EMOJIS!) -->
     <div class="left-controls">
       <div class="tactical-cluster">
-        <button type="button" id="btn-aim" class="circle-btn">AIM</button>
-        <button type="button" id="btn-medkit" class="circle-btn med-btn">
-          <span class="ico">➕</span>
+        <button type="button" id="btn-aim" class="circle-btn" title="Aim">
+          <svg viewBox="0 0 24 24" width="22" height="22" stroke="currentColor" fill="none" stroke-width="2">
+            <circle cx="12" cy="12" r="8"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/>
+          </svg>
+        </button>
+
+        <button type="button" id="btn-medkit" class="circle-btn med-btn" title="Medkit">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+            <path d="M19 10h-5V5a1 1 0 0 0-1-1h-2a1 1 0 0 0-1 1v5H5a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h5v5a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-5h5a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1z"/>
+          </svg>
           <span class="cnt" id="med-count">2</span>
         </button>
-        <button type="button" id="btn-grenade" class="circle-btn nade-btn">
-          <span class="ico">💣</span>
+
+        <button type="button" id="btn-grenade" class="circle-btn nade-btn" title="Grenade">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10 4h4v2h-4z"/><path d="M14 5l3 2"/><ellipse cx="12" cy="14" rx="5" ry="6"/><line x1="7" y1="14" x2="17" y2="14"/>
+          </svg>
           <span class="cnt" id="nade-count">2</span>
         </button>
-        <button type="button" id="btn-flash" class="circle-btn">
-          <span class="ico">⚡</span>
+
+        <button type="button" id="btn-flash" class="circle-btn" title="Flashbang">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
           <span class="cnt" id="flash-count">2</span>
         </button>
       </div>
 
-      <div class="bottom-left-hud">
-        <div class="stats-bar">
-          <div class="hp-track">
-            <div id="hp-bar" style="width:100%"></div>
-            <span id="hp-text">HP 100</span>
-          </div>
-          <div class="ammo-line">
-            <span id="weapon-name">M4A1</span>
-            <span id="ammo-text">30 / 90</span>
-          </div>
-        </div>
-
-        <!-- 3 Quick Weapon Slots (PUBG/Free Fire style) -->
-        <div class="weapon-slots">
-          <button type="button" class="wpn-slot active" data-idx="0">1. M4A1</button>
-          <button type="button" class="wpn-slot" data-idx="1">2. AK-47</button>
-          <button type="button" class="wpn-slot" data-idx="2">3. AWP</button>
-        </div>
+      <div class="weapon-slots">
+        <button type="button" class="wpn-slot active" data-idx="0">1. M4A1</button>
+        <button type="button" class="wpn-slot" data-idx="1">2. AK-47</button>
+        <button type="button" class="wpn-slot" data-idx="2">3. AWP</button>
       </div>
     </div>
 
-    <!-- RIGHT CONTROLS -->
+    <!-- RIGHT CONTROLS: FREE FIRE WEAPON CARD + FIRE BUTTON -->
     <div class="right-controls">
       <div class="right-top-utils">
         <button type="button" id="btn-indoor" class="pill-btn">INDOOR: OFF</button>
         <button type="button" id="btn-reload" class="pill-btn">RELOAD</button>
       </div>
+
+      <div class="ff-weapon-card">
+        <span id="weapon-name">M4A1</span>
+        <span id="ammo-text">30 / 90</span>
+      </div>
+
       <button type="button" id="btn-fire" class="fire-circle">
-        <span id="fire-label">FIRE</span>
+        <svg id="fire-icon" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+          <path d="M12 2L9 9v11h6V9l-3-7zm-3 19h6v2H9v-2z"/>
+        </svg>
+        <span id="fire-label" style="font-size:9px;margin-top:2px;">FIRE</span>
       </button>
     </div>
 
@@ -250,7 +266,7 @@
     <div id="death-screen" class="hidden">
       <div id="blood-overlay">
         <div class="death-content">
-          <h1>YOU ARE DEAD</h1>
+          <h1>ELIMINATED</h1>
           <p class="safety-msg">SAFETY WARNING: Watch your real-world surroundings!</p>
           <p id="killed-by-text">Eliminated in action</p>
           <div class="death-actions">
