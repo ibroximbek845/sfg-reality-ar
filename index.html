@@ -3,8 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>SFG: Real World AR</title>
+  <title>SFG: Reality Ops</title>
+
+  <!-- Official App Icon & Installable Manifest -->
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <meta name="theme-color" content="#0f172a" />
+
   <link rel="stylesheet" href="style.css" />
+
   <!-- Multiplayer (Phone Host-Server P2P) -->
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
   <!-- AI Pose / Body Detection -->
@@ -12,6 +19,22 @@
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
 </head>
 <body>
+
+  <!-- OFFICIAL SPLASH SCREEN (2 SECONDS) -->
+  <div id="splash-screen" style="position:fixed;inset:0;z-index:999;background:radial-gradient(circle,#111827,#05080d);display:flex;flex-direction:column;align-items:center;justify-content:center;transition:opacity 0.5s;">
+    <img src="icon.svg" width="120" height="120" alt="SFG Logo" style="margin-bottom:18px;border-radius:24px;box-shadow:0 0 35px rgba(245,158,11,0.4);" />
+    <h2 style="letter-spacing:3px;color:#f8fafc;font-size:22px;margin-bottom:8px;font-weight:900;">SFG: REALITY OPS</h2>
+    <p style="color:#38bdf8;font-size:11px;letter-spacing:2px;font-weight:700;">INITIALIZING TACTICAL AR...</p>
+  </div>
+  <script>
+    setTimeout(() => {
+      const sp = document.getElementById('splash-screen');
+      if (sp) {
+        sp.style.opacity = '0';
+        setTimeout(() => sp.remove(), 500);
+      }
+    }, 1800);
+  </script>
 
   <!-- LOBBY SCREEN -->
   <div id="lobby-screen" class="screen active">
@@ -34,7 +57,7 @@
 
       <div class="form-group">
         <label>EQUIPPED LOADOUT: <span id="equipped-label">Standard Soldier</span></label>
-        <button type="button" id="open-shop-btn" class="btn-secondary">MASKS & SKINS SHOP</button>
+        <button type="button" id="open-shop-btn" class="btn-secondary">MASKS &amp; SKINS SHOP</button>
       </div>
 
       <div class="divider">MULTIPLAYER (PHONE AS SERVER)</div>
@@ -55,7 +78,7 @@
   <!-- SHOP MODAL -->
   <div id="shop-modal" class="modal hidden">
     <div class="modal-card">
-      <h2>MASKS & SKINS SHOP</h2>
+      <h2>MASKS &amp; SKINS SHOP</h2>
       <p class="small-note">Test Promo Codes: <b>GHOST77</b> or <b>VIP2025</b></p>
       <div class="promo-row">
         <input type="text" id="promo-input" placeholder="ENTER PROMO CODE" />
