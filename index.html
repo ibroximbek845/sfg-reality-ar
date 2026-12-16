@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SFG: Real World AR</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- Multiplayer (Phone Host-Server P2P) -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- AI Pose / Body Detection -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
+</head>
+<body>
+
+  <!-- LOBBY SCREEN -->
+  <div id="lobby-screen" class="screen active">
+    <div class="lobby-card">
+      <div class="badge">REAL-WORLD AR TACTICAL SHOOTER</div>
+      <h1>SPECIAL FORCES<br><span>REALITY OPS</span></h1>
+
+      <div class="form-group">
+        <label>CALLSIGN (NICKNAME)</label>
+        <input type="text" id="player-name" value="Ghost01" maxlength="14" />
+      </div>
+
+      <div class="form-group">
+        <label>SELECT TEAM</label>
+        <div class="team-select">
+          <button type="button" class="team-btn active" data-team="SF" id="btn-sf">SPECIAL FORCES</button>
+          <button type="button" class="team-btn" data-team="TR" id="btn-tr">TERRORISTS</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>EQUIPPED LOADOUT: <span id="equipped-label">Standard Soldier</span></label>
+        <button type="button" id="open-shop-btn" class="btn-secondary">MASKS & SKINS SHOP</button>
+      </div>
+
+      <div class="divider">MULTIPLAYER (PHONE AS SERVER)</div>
+
+      <div class="mp-actions">
+        <button type="button" id="host-btn" class="btn-primary">CREATE ROOM (HOST)</button>
+        <div class="join-row">
+          <input type="text" id="room-code-input" placeholder="ROOM CODE (e.g. 4829)" maxlength="6" />
+          <button type="button" id="join-btn" class="btn-accent">JOIN</button>
+        </div>
+      </div>
+
+      <button type="button" id="solo-btn" class="btn-solo">SOLO TEST MODE (CAMERA + AI)</button>
+      <p id="lobby-status" class="status-text"></p>
+    </div>
+  </div>
+
+  <!-- SHOP MODAL -->
+  <div id="shop-modal" class="modal hidden">
+    <div class="modal-card">
+      <h2>MASKS & SKINS SHOP</h2>
+      <p class="small-note">Test Promo Codes: <b>GHOST77</b> or <b>VIP2025</b></p>
+      <div class="promo-row">
+        <input type="text" id="promo-input" placeholder="ENTER PROMO CODE" />
+        <button type="button" id="redeem-btn" class="btn-accent">UNLOCK</button>
+      </div>
+      <div id="shop-items" class="shop-list"></div>
+      <button type="button" id="close-shop-btn" class="btn-secondary">CLOSE</button>
+    </div>
+  </div>
+
+  <!-- GAMEPLAY AR SCREEN -->
+  <div id="game-screen" class="screen">
+    <video id="camera-video" autoplay playsinline muted></video>
+    <canvas id="ar-canvas"></canvas>
+
+    <!-- Top HUD -->
+    <div class="hud-top">
+      <div class="player-badge">
+        <div id="hud-room">SOLO</div>
+        <div id="hud-team-name">SF | Ghost01</div>
+        <div id="ai-status" class="ai-pill">AI: Loading...</div>
+      </div>
+
+      <!-- Tactical Radar -->
+      <div class="radar-wrap">
+        <canvas id="radar-canvas" width="130" height="130"></canvas>
+        <div id="gps-info">GPS: Wait...</div>
+      </div>
+    </div>
+
+    <!-- Killfeed / Alerts -->
+    <div id="killfeed"></div>
+    <div id="hit-marker" class="hidden">+</div>
+    <div id="damage-flash" class="hidden"></div>
+
+    <!-- Crosshair -->
+    <div id="crosshair">
+      <div class="ch-line ch-top"></div>
+      <div class="ch-line ch-bottom"></div>
+      <div class="ch-line ch-left"></div>
+      <div class="ch-line ch-right"></div>
+      <div class="ch-dot"></div>
+    </div>
+
+    <!-- Weapon Graphic -->
+    <div id="weapon-overlay">
+      <div id="weapon-model" class="rifle"></div>
+    </div>
+
+    <!-- Bottom HUD & Controls -->
+    <div class="hud-bottom">
+      <div class="stats-box">
+        <div class="hp-bar-wrap">
+          <div id="hp-bar" style="width: 100%;"></div>
+          <span id="hp-text">HP: 100</span>
+        </div>
+        <div class="ammo-box">
+          <span id="weapon-name">M4A1</span>
+          <span id="ammo-text">30 / 90</span>
+        </div>
+      </div>
+
+      <div class="controls-box">
+        <div class="utility-btns">
+          <button type="button" id="btn-switch-wpn" class="util-btn">GUN/SNIPER</button>
+          <button type="button" id="btn-reload" class="util-btn">RELOAD</button>
+          <button type="button" id="btn-grenade" class="util-btn grenade">GRENADE (<span id="nade-count">2</span>)</button>
+          <button type="button" id="btn-indoor" class="util-btn">INDOOR: OFF</button>
+        </div>
+        <button type="button" id="btn-fire" class="fire-btn">FIRE</button>
+      </div>
+    </div>
+
+    <!-- BLOOD RED DEATH & SPECTATOR SCREEN -->
+    <div id="death-screen" class="hidden">
+      <div id="blood-overlay">
+        <div class="death-content">
+          <h1>YOU ARE DEAD</h1>
+          <p class="safety-msg">SAFETY WARNING: Watch your real-world surroundings!</p>
+          <p id="killed-by-text">Eliminated in action</p>
+          <div class="death-actions">
+            <button type="button" id="btn-spectate" class="btn-accent">SPECTATE TEAMMATES (RADAR)</button>
+            <button type="button" id="btn-respawn" class="btn-primary">RESPAWN (5s)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Spectator Tactical Radar Overlay -->
+      <div id="spectator-panel" class="hidden">
+        <div class="spec-header">
+          <span>TACTICAL TEAMMATE SPECTATOR</span>
+          <button type="button" id="btn-close-spec" class="util-btn">BACK</button>
+        </div>
+        <canvas id="spec-radar-canvas" width="280" height="280"></canvas>
+        <div id="teammate-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
