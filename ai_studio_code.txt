@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="110" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="185" fill="none" stroke="url(#gold)" stroke-width="14"/>
+  <circle cx="256" cy="256" r="135" fill="none" stroke="#38bdf8" stroke-width="6" stroke-dasharray="28 16"/>
+  <!-- Crosshair lines -->
+  <rect x="249" y="45" width="14" height="75" rx="6" fill="url(#gold)"/>
+  <rect x="249" y="392" width="14" height="75" rx="6" fill="url(#gold)"/>
+  <rect x="45" y="249" width="75" height="14" rx="6" fill="url(#gold)"/>
+  <rect x="392" y="249" width="75" height="14" rx="6" fill="url(#gold)"/>
+  <!-- Tactical Shield & Star -->
+  <path d="M256 145 L335 180 V255 C335 305 298 345 256 365 C214 345 177 305 177 255 V180 Z" fill="#0b1120" stroke="url(#gold)" stroke-width="10"/>
+  <circle cx="256" cy="250" r="22" fill="#ef4444"/>
+  <text x="256" y="440" text-anchor="middle" fill="#f8fafc" font-family="Arial, sans-serif" font-weight="900" font-size="38" letter-spacing="4">SFG AR</text>
+</svg>
