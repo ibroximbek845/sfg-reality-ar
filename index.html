@@ -12,13 +12,11 @@
 
   <link rel="stylesheet" href="style.css" />
 
-  <!-- 3D Engine + GLB Model Loader -->
+  <!-- 3D Engine + GLB Loader -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
-  <!-- Global Internet Multiplayer -->
+  <!-- Internet Multiplayer -->
   <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
-  <!-- AI Body Detection -->
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
 </head>
 <body>
 
@@ -26,7 +24,7 @@
   <div id="splash-screen">
     <img src="icon.svg" width="100" height="100" alt="SFG Logo" class="splash-logo" />
     <h2>SFG: REALITY OPS</h2>
-    <p>CONNECTING COMBAT NETWORK...</p>
+    <p>INITIALIZING AR COMBAT...</p>
   </div>
 
   <!-- MAIN MENU LOBBY -->
@@ -34,7 +32,10 @@
     <div class="lobby-card">
       <div class="top-bar-brand">
         <span class="badge">TACTICAL AR COMBAT</span>
-        <span id="net-badge" class="net-pill">SERVER: Connecting...</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <span id="net-badge" class="net-pill">SERVER: Connecting...</span>
+          <button type="button" id="open-admin-btn" class="admin-pill-btn">ADMIN / 3D</button>
+        </div>
       </div>
       <h1>SPECIAL FORCES <span>REALITY OPS</span></h1>
 
@@ -42,7 +43,7 @@
         <div class="panel-box">
           <div class="form-group">
             <label>CALLSIGN</label>
-            <input type="text" id="player-name" value="Ghost01" maxlength="14" />
+            <input type="text" id="player-name" value="Ghost" maxlength="14" />
           </div>
 
           <div class="form-group">
@@ -54,14 +55,14 @@
           </div>
 
           <div class="form-group">
-            <label>SKIN: <span id="equipped-label">Standard Soldier</span></label>
+            <label>LOADOUT: <span id="equipped-label">Standard Soldier</span></label>
             <button type="button" id="open-shop-btn" class="btn-secondary">MASKS &amp; SKINS SHOP</button>
           </div>
         </div>
 
         <div class="panel-box">
           <label>CREATE OR JOIN ROOM</label>
-          <input type="text" id="create-code-input" placeholder="CUSTOM CODE (e.g. 1234)" maxlength="8" style="margin-bottom:8px;" />
+          <input type="text" id="create-code-input" placeholder="CUSTOM CODE (e.g. 5555)" maxlength="8" style="margin-bottom:8px;" />
           <button type="button" id="host-btn" class="btn-primary">CREATE ROOM</button>
 
           <div class="divider-line">JOIN FRIEND</div>
@@ -71,20 +72,20 @@
             <button type="button" id="join-btn" class="btn-accent">JOIN ROOM</button>
           </div>
 
-          <button type="button" id="solo-btn" class="btn-solo">SOLO TRAINING</button>
+          <button type="button" id="solo-btn" class="btn-solo">SOLO TRAINING (VS AR BOT)</button>
           <p id="lobby-status" class="status-text"></p>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- WAITING ROOM LOBBY -->
+  <!-- WAITING ROOM -->
   <div id="room-screen" class="screen">
     <div class="room-card">
       <div class="room-header">
         <div>
           <span class="badge">SQUAD BRIEFING</span>
-          <h2>ROOM: <span id="display-room-code">1234</span></h2>
+          <h2>ROOM: <span id="display-room-code">5555</span></h2>
         </div>
         <button type="button" id="leave-room-btn" class="btn-secondary" style="width:auto;padding:8px 14px;">LEAVE</button>
       </div>
@@ -103,8 +104,62 @@
       <div class="room-footer">
         <button type="button" id="switch-team-room" class="btn-secondary" style="width:auto;padding:10px 16px;">SWITCH TEAM</button>
         <button type="button" id="start-match-btn" class="btn-primary" style="margin:0;flex:1;">START BATTLE</button>
-        <div id="waiting-host-msg" class="hidden" style="color:#fbbf24;font-size:12px;font-weight:700;">Waiting for Host...</div>
+        <div id="waiting-host-msg" class="hidden" style="color:#fbbf24;font-size:12px;font-weight:700;">Waiting for Host to press START...</div>
       </div>
+    </div>
+  </div>
+
+  <!-- ADMIN & 3D STUDIO MODAL -->
+  <div id="admin-modal" class="modal hidden">
+    <div class="modal-card" style="max-width:440px;max-height:90vh;overflow-y:auto;">
+      <h2>ADMIN &amp; 3D STUDIO</h2>
+      <div id="admin-lock-box">
+        <p class="small-note">Enter Admin PIN (Default: <b>7777</b>)</p>
+        <div class="promo-row">
+          <input type="text" id="admin-pin-input" placeholder="PIN CODE" />
+          <button type="button" id="unlock-admin-btn" class="btn-accent">LOGIN</button>
+        </div>
+      </div>
+
+      <div id="admin-panel-body" class="hidden">
+        <p class="small-note" style="color:#4ade80;">Admin Access Granted. Upload .glb file or paste .glb URL:</p>
+
+        <div class="admin-field">
+          <label>M4A1 3D Model (.glb URL or File)</label>
+          <input type="text" id="adm-m4-url" placeholder="https://.../m4a1.glb or models/m4a1.glb" />
+          <input type="file" id="adm-m4-file" accept=".glb,.gltf" class="file-inp" />
+        </div>
+        <div class="admin-field">
+          <label>AK-47 3D Model (.glb URL or File)</label>
+          <input type="text" id="adm-ak-url" placeholder="https://.../ak47.glb" />
+          <input type="file" id="adm-ak-file" accept=".glb,.gltf" class="file-inp" />
+        </div>
+        <div class="admin-field">
+          <label>AWP Sniper 3D Model (.glb URL or File)</label>
+          <input type="text" id="adm-awp-url" placeholder="https://.../awp.glb" />
+          <input type="file" id="adm-awp-file" accept=".glb,.gltf" class="file-inp" />
+        </div>
+        <div class="admin-field">
+          <label>Medkit 3D Model (.glb URL or File)</label>
+          <input type="text" id="adm-med-url" placeholder="https://.../medkit.glb" />
+          <input type="file" id="adm-med-file" accept=".glb,.gltf" class="file-inp" />
+        </div>
+
+        <div class="admin-row-2">
+          <div>
+            <label>MAX HP</label>
+            <input type="text" id="adm-max-hp" value="200" />
+          </div>
+          <div>
+            <label>WIN SCORE TARGET</label>
+            <input type="text" id="adm-win-score" value="10" />
+          </div>
+        </div>
+
+        <button type="button" id="save-admin-btn" class="btn-primary" style="margin-top:10px;">SAVE 3D &amp; SETTINGS</button>
+      </div>
+
+      <button type="button" id="close-admin-btn" class="btn-secondary" style="margin-top:8px;">CLOSE</button>
     </div>
   </div>
 
@@ -131,9 +186,7 @@
     <!-- AWP Sniper Scope -->
     <div id="sniper-scope-overlay" class="hidden">
       <div class="scope-hole">
-        <div class="scope-h"></div>
-        <div class="scope-v"></div>
-        <div class="scope-dot"></div>
+        <div class="scope-h"></div><div class="scope-v"></div><div class="scope-dot"></div>
       </div>
     </div>
 
@@ -142,15 +195,15 @@
       <div class="rotate-box">
         <div class="rotate-icon">↻</div>
         <h3>ROTATE TO LANDSCAPE</h3>
-        <p>Hold horizontally for combat</p>
+        <p>Hold phone horizontally for combat</p>
       </div>
     </div>
 
     <!-- TOP HUD -->
     <div class="hud-top">
       <div class="top-left-info">
-        <div id="hud-room">ROOM 1234</div>
-        <div id="hud-team-name">SF | Ghost01</div>
+        <div id="hud-room">ROOM 5555</div>
+        <div id="hud-team-name">SF | Ghost</div>
         <div id="ai-status" class="ai-pill">AI: Loading...</div>
       </div>
 
@@ -169,6 +222,8 @@
       </div>
     </div>
 
+    <!-- Kill Banner & Feed -->
+    <div id="kill-banner" class="hidden">ELIMINATED!</div>
     <div id="killfeed"></div>
 
     <!-- Healing Progress -->
@@ -180,31 +235,27 @@
       </div>
     </div>
 
-    <!-- Free Fire Floating Damage & Hit FX -->
     <div id="dmg-numbers"></div>
     <div id="hit-marker" class="hidden"></div>
     <div id="damage-flash" class="hidden"></div>
     <div id="flashbang-fx" class="hidden"></div>
 
-    <!-- Center Crosshair -->
     <div id="crosshair">
-      <div class="ch-line ch-top"></div>
-      <div class="ch-line ch-bottom"></div>
-      <div class="ch-line ch-left"></div>
-      <div class="ch-line ch-right"></div>
+      <div class="ch-line ch-top"></div><div class="ch-line ch-bottom"></div>
+      <div class="ch-line ch-left"></div><div class="ch-line ch-right"></div>
       <div class="ch-dot"></div>
     </div>
 
-    <!-- FREE FIRE STYLE BOTTOM-CENTER HP & EP BAR -->
+    <!-- FREE FIRE HP & EP BAR -->
     <div class="ff-hp-container">
       <div class="ff-ep-track"><div id="ep-bar" style="width:100%"></div></div>
       <div class="ff-hp-track">
         <div id="hp-bar" style="width:100%"></div>
-        <span id="hp-text">HP 100 / 100</span>
+        <span id="hp-text">HP 200 / 200</span>
       </div>
     </div>
 
-    <!-- LEFT TACTICAL CIRCULAR BUTTONS (CLEAN SVG ICONS - NO EMOJIS!) -->
+    <!-- LEFT CONTROLS -->
     <div class="left-controls">
       <div class="tactical-cluster">
         <button type="button" id="btn-aim" class="circle-btn" title="Aim">
@@ -242,9 +293,10 @@
       </div>
     </div>
 
-    <!-- RIGHT CONTROLS: FREE FIRE WEAPON CARD + FIRE BUTTON -->
+    <!-- RIGHT CONTROLS -->
     <div class="right-controls">
       <div class="right-top-utils">
+        <button type="button" id="btn-exit-match" class="pill-btn">EXIT</button>
         <button type="button" id="btn-indoor" class="pill-btn">INDOOR: OFF</button>
         <button type="button" id="btn-reload" class="pill-btn">RELOAD</button>
       </div>
@@ -255,7 +307,7 @@
       </div>
 
       <button type="button" id="btn-fire" class="fire-circle">
-        <svg id="fire-icon" viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor">
           <path d="M12 2L9 9v11h6V9l-3-7zm-3 19h6v2H9v-2z"/>
         </svg>
         <span id="fire-label" style="font-size:9px;margin-top:2px;">FIRE</span>
@@ -287,8 +339,18 @@
         </div>
       </div>
     </div>
+
+    <!-- VICTORY / MATCH OVER SCREEN -->
+    <div id="victory-screen" class="modal hidden">
+      <div class="modal-card" style="text-align:center;">
+        <h2 id="victory-title" style="font-size:26px;color:#fbbf24;margin-bottom:8px;">VICTORY!</h2>
+        <p id="victory-score" style="font-size:18px;font-weight:800;margin-bottom:16px;">SF 10 : 4 TR</p>
+        <button type="button" id="btn-play-again" class="btn-primary">PLAY AGAIN</button>
+        <button type="button" id="btn-victory-exit" class="btn-secondary" style="margin-top:8px;">BACK TO LOBBY</button>
+      </div>
+    </div>
   </div>
 
   <script src="app.js"></script>
 </body>
-</html>
+          </html>
