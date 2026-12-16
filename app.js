@@ -1,24 +1,29 @@
 // ===== GAME STATE =====
 const state = {
-  id: 'ID-' + Math.random().toString(36).slice(2, 7).toUpperCase(),
+  id: 'P-' + Math.random().toString(36).slice(2, 7).toUpperCase(),
   name: 'Ghost01',
   team: 'SF',
   hp: 100,
   alive: true,
   isHost: false,
   isSolo: false,
+  inMatch: false,
   roomCode: '',
   lat: 0,
   lon: 0,
   heading: 0,
+  pitch: 0, // Used to aim Free Fire Grenade throw distance!
   indoorMode: false,
   aiming: false,
+  aimingGrenade: false,
+  nadeThrowDist: 12,
   isHealing: false,
   lastShotAt: 0,
   weaponIdx: 0,
   weapons: [
-    { name: 'M4A1', auto: true, fireRate: 115, mag: 30, maxMag: 30, reserve: 90, bodyDmg: 35, headDmg: 100, zoom: 1.25 },
-    { name: 'AWP SNIPER', auto: false, fireRate: 1450, mag: 5, maxMag: 5, reserve: 20, bodyDmg: 85, headDmg: 100, zoom: 2.1 }
+    { id: 'm4', name: 'M4A1', auto: true, fireRate: 110, mag: 30, maxMag: 30, reserve: 90, bodyDmg: 32, headDmg: 100, zoom: 1.25 },
+    { id: 'ak', name: 'AK-47', auto: true, fireRate: 145, mag: 30, maxMag: 30, reserve: 90, bodyDmg: 42, headDmg: 100, zoom: 1.2 },
+    { id: 'awp', name: 'AWP', auto: false, fireRate: 1500, mag: 5, maxMag: 5, reserve: 20, bodyDmg: 90, headDmg: 100, zoom: 2.3 }
   ],
   grenades: 2,
   flashes: 2,
@@ -28,29 +33,34 @@ const state = {
   unlockedSkins: ['Standard Soldier'],
   players: {},
   activeGrenades: [],
-  landmarks: null, // MediaPipe 33 body landmarks
+  landmarks: null,
   startTime: 0
 };
 
 const SHOP_SKINS = [
   { id: 'Standard Soldier', name: 'Standard Soldier', code: 'FREE' },
   { id: 'Ghost Skull Mask', name: 'Ghost Skull Mask (Code: GHOST77)', code: 'GHOST77' },
-  { id: 'Golden AK & VIP Mask', name: 'Golden Tactical & VIP (Code: VIP2025)', code: 'VIP2025' }
+  { id: 'Golden Tactical VIP', name: 'Golden Weapons & VIP (Code: VIP2025)', code: 'VIP2025' }
 ];
 
-let peer = null, hostConn = null, clientConns = {};
+// Global MQTT Relay (Works across all 4G/5G/WiFi networks)
+let mqttClient = null;
+let roomTopic = '';
 let poseAI = null, aiBusy = false, audioCtx = null, noiseBuffer = null;
-let fireInterval = null, healTimer = null;
+let fireInterval = null, healTimer = null, heartbeatTimer = null;
 
-// Three.js 3D objects
-let threeScene, threeCamera, threeRenderer, gunGroup, medkitGroup, muzzleFlash, threeNades = [];
-let customModels = { m4: null, awp: null };
+// Three.js 3D models
+let threeScene, threeCamera, threeRenderer, weaponRig, medkitGroup, muzzleFlash;
+let weaponMeshes = [];
+let threeNades = [], threeExplosions = [];
 let gunRecoil = 0;
 
 // DOM
 const lobbyScreen = document.getElementById('lobby-screen');
+const roomScreen = document.getElementById('room-screen');
 const gameScreen = document.getElementById('game-screen');
 const lobbyStatus = document.getElementById('lobby-status');
+const netBadge = document.getElementById('net-badge');
 const video = document.getElementById('camera-video');
 const threeCanvas = document.getElementById('three-canvas');
 const arCanvas = document.getElementById('ar-canvas');
@@ -63,13 +73,40 @@ const specRadarCtx = specRadarCanvas.getContext('2d');
 setTimeout(() => {
   const sp = document.getElementById('splash-screen');
   if (sp) { sp.style.opacity = '0'; setTimeout(() => sp.remove(), 500); }
-}, 1500);
+}, 1400);
 
-// ===== REALISTIC GUNSHOT & KILL AUDIO ENGINE =====
+// ===== CONNECT GLOBAL INTERNET SERVER ON START =====
+function connectInternetServer() {
+  if (typeof mqtt === 'undefined') { netBadge.textContent = 'SERVER: Offline'; return; }
+  mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+    clientId: 'sfg_' + state.id + '_' + Date.now(),
+    clean: true,
+    reconnectPeriod: 2000
+  });
+  mqttClient.on('connect', () => {
+    netBadge.textContent = 'SERVER: Online ✅';
+    netBadge.style.color = '#4ade80';
+  });
+  mqttClient.on('error', () => {
+    netBadge.textContent = 'SERVER: Reconnecting...';
+    netBadge.style.color = '#fbbf24';
+  });
+  mqttClient.on('message', (topic, payload) => {
+    try { handleNetMessage(JSON.parse(payload.toString())); } catch (e) {}
+  });
+}
+connectInternetServer();
+
+function sendNet(msg) {
+  if (state.isSolo || !mqttClient || !mqttClient.connected || !roomTopic) return;
+  mqttClient.publish(roomTopic, JSON.stringify({ ...msg, senderId: state.id }));
+}
+
+// ===== REALISTIC AUDIO ENGINE =====
 function initAudio() {
   if (!audioCtx) {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    const bufSize = audioCtx.sampleRate * 0.5;
+    const bufSize = audioCtx.sampleRate * 0.6;
     noiseBuffer = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
     const data = noiseBuffer.getChannelData(0);
     for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
@@ -81,60 +118,52 @@ function playSound(type) {
   try {
     initAudio();
     const now = audioCtx.currentTime;
-
-    if (type === 'm4' || type === 'awp' || type === 'explosion') {
+    if (type === 'm4' || type === 'ak' || type === 'awp' || type === 'explosion') {
       const noise = audioCtx.createBufferSource();
       noise.buffer = noiseBuffer;
       const filter = audioCtx.createBiquadFilter();
       const gain = audioCtx.createGain();
-
       if (type === 'm4') {
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(1100, now);
-        gain.gain.setValueAtTime(0.65, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.13);
+        filter.type = 'bandpass'; filter.frequency.setValueAtTime(1200, now);
+        gain.gain.setValueAtTime(0.65, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
         noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination);
-        noise.start(now); noise.stop(now + 0.14);
+        noise.start(now); noise.stop(now + 0.13);
+      } else if (type === 'ak') {
+        filter.type = 'lowpass'; filter.frequency.setValueAtTime(1500, now);
+        gain.gain.setValueAtTime(0.8, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.16);
+        noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination);
+        noise.start(now); noise.stop(now + 0.17);
       } else if (type === 'awp') {
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(1800, now);
-        filter.frequency.exponentialRampToValueAtTime(180, now + 0.45);
-        gain.gain.setValueAtTime(0.95, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.48);
+        filter.type = 'lowpass'; filter.frequency.setValueAtTime(2000, now);
+        filter.frequency.exponentialRampToValueAtTime(160, now + 0.5);
+        gain.gain.setValueAtTime(1.0, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.52);
         noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination);
-        noise.start(now); noise.stop(now + 0.5);
+        noise.start(now); noise.stop(now + 0.54);
       } else {
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(420, now);
-        gain.gain.setValueAtTime(1.0, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.65);
+        filter.type = 'lowpass'; filter.frequency.setValueAtTime(380, now);
+        gain.gain.setValueAtTime(1.0, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.65);
         noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination);
         noise.start(now); noise.stop(now + 0.68);
       }
     } else if (type === 'kill' || type === 'headshot') {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(type === 'headshot' ? 1150 : 750, now);
-      osc.frequency.setValueAtTime(type === 'headshot' ? 1650 : 1050, now + 0.07);
-      gain.gain.setValueAtTime(0.35, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
+      osc.frequency.setValueAtTime(type === 'headshot' ? 1200 : 780, now);
+      osc.frequency.setValueAtTime(type === 'headshot' ? 1750 : 1100, now + 0.08);
+      gain.gain.setValueAtTime(0.35, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
       osc.connect(gain); gain.connect(audioCtx.destination);
       osc.start(now); osc.stop(now + 0.25);
     } else if (type === 'reload' || type === 'heal') {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(type === 'heal' ? 620 : 420, now);
-      gain.gain.setValueAtTime(0.18, now);
-      gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.type = 'sine'; osc.frequency.setValueAtTime(type === 'heal' ? 650 : 420, now);
+      gain.gain.setValueAtTime(0.18, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
       osc.connect(gain); gain.connect(audioCtx.destination);
-      osc.start(now); osc.stop(now + 0.12);
+      osc.start(now); osc.stop(now + 0.11);
     }
   } catch (e) {}
 }
 
-// ===== LOBBY & SHOP =====
+// ===== LOBBY, ROOM CREATE/JOIN & SHOP =====
 document.querySelectorAll('.team-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.team-btn').forEach(b => b.classList.remove('active'));
@@ -150,23 +179,11 @@ function renderShop() {
     const unlocked = state.unlockedSkins.includes(item.id);
     const div = document.createElement('div');
     div.className = 'shop-item';
-    div.innerHTML = `
-      <span>${item.name}</span>
-      <button class="${unlocked ? 'btn-accent' : 'btn-secondary'}" style="width:auto;padding:5px 10px;" ${!unlocked ? 'disabled' : ''}>
-        ${state.equippedSkin === item.id ? 'EQUIPPED' : (unlocked ? 'EQUIP' : 'LOCKED')}
-      </button>
-    `;
-    if (unlocked) {
-      div.querySelector('button').onclick = () => {
-        state.equippedSkin = item.id;
-        document.getElementById('equipped-label').textContent = item.id;
-        renderShop();
-      };
-    }
+    div.innerHTML = `<span>${item.name}</span><button class="${unlocked ? 'btn-accent' : 'btn-secondary'}" style="width:auto;padding:5px 10px;" ${!unlocked ? 'disabled' : ''}>${state.equippedSkin === item.id ? 'EQUIPPED' : (unlocked ? 'EQUIP' : 'LOCKED')}</button>`;
+    if (unlocked) div.querySelector('button').onclick = () => { state.equippedSkin = item.id; document.getElementById('equipped-label').textContent = item.id; renderShop(); };
     list.appendChild(div);
   });
 }
-
 document.getElementById('open-shop-btn').onclick = () => { renderShop(); document.getElementById('shop-modal').classList.remove('hidden'); };
 document.getElementById('close-shop-btn').onclick = () => document.getElementById('shop-modal').classList.add('hidden');
 document.getElementById('redeem-btn').onclick = () => {
@@ -176,12 +193,124 @@ document.getElementById('redeem-btn').onclick = () => {
     if (!state.unlockedSkins.includes(match.id)) state.unlockedSkins.push(match.id);
     state.equippedSkin = match.id;
     document.getElementById('equipped-label').textContent = match.id;
-    renderShop();
-    alert('Unlocked: ' + match.id);
+    renderShop(); alert('Unlocked: ' + match.id);
   } else alert('Invalid code! Try GHOST77 or VIP2025');
 };
 
-// ===== MULTIPLAYER BY UNIQUE PLAYER ID =====
+function enterRoomLobby(code, isHost) {
+  if (!mqttClient || !mqttClient.connected) {
+    lobbyStatus.textContent = 'Wait 2 seconds for Server: Online ✅!';
+    return;
+  }
+  state.name = document.getElementById('player-name').value.trim() || 'Soldier';
+  state.roomCode = code;
+  state.isHost = isHost;
+  state.isSolo = false;
+  roomTopic = `sfg-reality-ops/v2/room/${code}`;
+  mqttClient.subscribe(roomTopic);
+
+  lobbyScreen.classList.remove('active');
+  roomScreen.classList.add('active');
+  document.getElementById('display-room-code').textContent = code;
+  document.getElementById('start-match-btn').classList.toggle('hidden', !isHost);
+  document.getElementById('waiting-host-msg').classList.toggle('hidden', isHost);
+
+  publishMyPresence();
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  heartbeatTimer = setInterval(publishMyPresence, 500);
+}
+
+function publishMyPresence() {
+  const me = {
+    id: state.id, name: state.name, team: state.team, hp: state.hp,
+    alive: state.alive, lat: state.lat, lon: state.lon, heading: state.heading,
+    lastSeen: Date.now()
+  };
+  state.players[state.id] = me;
+  renderRoomPlayers();
+  sendNet({ type: 'presence', player: me });
+}
+
+function renderRoomPlayers() {
+  const sfList = document.getElementById('list-sf');
+  const trList = document.getElementById('list-tr');
+  sfList.innerHTML = ''; trList.innerHTML = '';
+  const now = Date.now();
+  Object.values(state.players).forEach(p => {
+    if (now - (p.lastSeen || now) > 8000) return;
+    const row = document.createElement('div');
+    row.className = 'rm-player';
+    row.innerHTML = `<span>${p.name}</span><span style="color:#94a3b8;font-size:10px;">${p.id === state.id ? 'YOU' : p.id}</span>`;
+    if (p.team === 'SF') sfList.appendChild(row);
+    else trList.appendChild(row);
+  });
+}
+
+document.getElementById('host-btn').onclick = () => {
+  const custom = document.getElementById('create-code-input').value.trim().toUpperCase();
+  const code = custom || String(Math.floor(1000 + Math.random() * 9000));
+  enterRoomLobby(code, true);
+};
+
+document.getElementById('join-btn').onclick = () => {
+  const code = document.getElementById('join-code-input').value.trim().toUpperCase();
+  if (!code) { lobbyStatus.textContent = 'Enter the Room Code from your friend!'; return; }
+  enterRoomLobby(code, false);
+};
+
+document.getElementById('switch-team-room').onclick = () => {
+  state.team = state.team === 'SF' ? 'TR' : 'SF';
+  publishMyPresence();
+};
+
+document.getElementById('leave-room-btn').onclick = () => {
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  if (mqttClient && roomTopic) mqttClient.unsubscribe(roomTopic);
+  state.players = {};
+  roomScreen.classList.remove('active');
+  lobbyScreen.classList.add('active');
+};
+
+document.getElementById('start-match-btn').onclick = () => {
+  requestLandscapeNow();
+  sendNet({ type: 'start_match' });
+  startGame();
+};
+
+document.getElementById('solo-btn').onclick = () => {
+  requestLandscapeNow();
+  state.name = document.getElementById('player-name').value.trim() || 'Ghost01';
+  state.isSolo = true; state.isHost = true; state.roomCode = 'SOLO';
+  startGame();
+};
+
+function handleNetMessage(data) {
+  if (data.senderId === state.id) return;
+
+  if (data.type === 'presence') {
+    data.player.lastSeen = Date.now();
+    state.players[data.player.id] = data.player;
+    if (roomScreen.classList.contains('active')) renderRoomPlayers();
+  } else if (data.type === 'start_match') {
+    if (!state.inMatch) { requestLandscapeNow(); startGame(); }
+  } else if (data.type === 'hit') {
+    if (data.targetId === state.id) applyDamage(data.dmg, data.shooterName, data.shooterTeam, data.isHeadshot);
+    addKillfeed(`${data.shooterName} 🔫 ${data.targetName} (-${data.dmg})`);
+  } else if (data.type === 'kill') {
+    state.scores[data.killerTeam] = (state.scores[data.killerTeam] || 0) + 1;
+    updateScoreboard();
+    playSound('kill');
+    addKillfeed(`💀 ${data.killerName} ELIMINATED ${data.victimName}`);
+  } else if (data.type === 'grenade') {
+    state.activeGrenades.push(data.grenade);
+    spawn3DGrenade(data.grenade.dist || 12);
+    addKillfeed(`⚠️ ${data.grenade.ownerName} threw a Grenade!`);
+  } else if (data.type === 'flash') {
+    triggerFlashbangEffect();
+  }
+}
+
+// ===== START MATCH =====
 function requestLandscapeNow() {
   try {
     if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
@@ -189,108 +318,16 @@ function requestLandscapeNow() {
   } catch (e) {}
 }
 
-function readLobbyInputs() {
-  state.name = document.getElementById('player-name').value.trim() || 'Soldier';
-}
-
-document.getElementById('host-btn').onclick = () => {
-  requestLandscapeNow();
-  readLobbyInputs();
-  const code = String(Math.floor(1000 + Math.random() * 9000));
-  state.roomCode = code; state.isHost = true; state.isSolo = false;
-  lobbyStatus.textContent = 'Starting Host Server...';
-
-  peer = new Peer('sfg-ar-' + code);
-  peer.on('open', () => { lobbyStatus.textContent = `Room: ${code}`; startGame(); });
-  peer.on('connection', conn => {
-    conn.on('data', data => handleServerMessage(conn, data));
-    conn.on('close', () => { delete clientConns[conn.peer]; delete state.players[conn.peer]; });
-  });
-  peer.on('error', err => { lobbyStatus.textContent = 'Error: ' + err.type; });
-};
-
-document.getElementById('join-btn').onclick = () => {
-  requestLandscapeNow();
-  readLobbyInputs();
-  const code = document.getElementById('room-code-input').value.trim();
-  if (!code) { lobbyStatus.textContent = 'Enter Room Code!'; return; }
-  state.roomCode = code; state.isHost = false; state.isSolo = false;
-  lobbyStatus.textContent = `Joining ${code}...`;
-
-  peer = new Peer();
-  peer.on('open', () => {
-    hostConn = peer.connect('sfg-ar-' + code);
-    hostConn.on('open', () => startGame());
-    hostConn.on('data', data => handleClientMessage(data));
-    hostConn.on('error', () => { lobbyStatus.textContent = 'Cannot reach Host!'; });
-  });
-};
-
-document.getElementById('solo-btn').onclick = () => {
-  requestLandscapeNow();
-  readLobbyInputs();
-  state.isSolo = true; state.isHost = true; state.roomCode = 'SOLO';
-  startGame();
-};
-
-function sendNet(msg) {
-  if (state.isSolo) return;
-  if (state.isHost) Object.values(clientConns).forEach(c => { if (c.open) c.send(msg); });
-  else if (hostConn && hostConn.open) hostConn.send(msg);
-}
-
-function handleServerMessage(conn, data) {
-  if (data.type === 'state') {
-    clientConns[conn.peer] = conn;
-    state.players[data.player.id] = data.player;
-  } else if (data.type === 'hit') {
-    if (data.targetId === state.id) applyDamage(data.dmg, data.shooterName, data.shooterTeam, data.isHeadshot);
-    else sendNet(data);
-    addKillfeed(`${data.shooterName} 🔫 ${data.targetName} (-${data.dmg})`);
-  } else if (data.type === 'kill') {
-    state.scores[data.killerTeam] = (state.scores[data.killerTeam] || 0) + 1;
-    updateScoreboard();
-    playSound('kill');
-    sendNet({ type: 'scores', scores: state.scores });
-    addKillfeed(`💀 ${data.killerName} KILLED ${data.victimName}!`);
-  } else if (data.type === 'grenade') {
-    state.activeGrenades.push(data.grenade);
-    spawn3DGrenade();
-    sendNet(data);
-  } else if (data.type === 'flash') {
-    if (data.ownerId !== state.id) triggerFlashbangEffect();
-    sendNet(data);
-  }
-}
-
-function handleClientMessage(data) {
-  if (data.type === 'world') {
-    state.players = data.players;
-    state.activeGrenades = data.grenades;
-    if (data.scores) { state.scores = data.scores; updateScoreboard(); }
-  } else if (data.type === 'scores') {
-    state.scores = data.scores;
-    updateScoreboard();
-    playSound('kill');
-  } else if (data.type === 'hit') {
-    if (data.targetId === state.id) applyDamage(data.dmg, data.shooterName, data.shooterTeam, data.isHeadshot);
-    addKillfeed(`${data.shooterName} 🔫 ${data.targetName} (-${data.dmg})`);
-  } else if (data.type === 'grenade') {
-    state.activeGrenades.push(data.grenade);
-    spawn3DGrenade();
-  } else if (data.type === 'flash') {
-    if (data.ownerId !== state.id) triggerFlashbangEffect();
-  }
-}
-
-// ===== START GAME =====
 async function startGame() {
-  lobbyScreen.classList.remove('active');
-  gameScreen.classList.add('active');
+  if (state.inMatch) return;
+  state.inMatch = true;
   state.startTime = Date.now();
+  lobbyScreen.classList.remove('active');
+  roomScreen.classList.remove('active');
+  gameScreen.classList.add('active');
 
   document.getElementById('hud-room').textContent = state.isSolo ? 'SOLO' : `ROOM ${state.roomCode}`;
-  document.getElementById('hud-team-name').textContent = `${state.team} | ${state.name} (${state.id})`;
+  document.getElementById('hud-team-name').textContent = `${state.team} | ${state.name}`;
   updateHud();
   updateScoreboard();
   checkOrientation();
@@ -302,102 +339,125 @@ async function startGame() {
   initAI();
   requestAnimationFrame(gameLoop);
 
-  setInterval(() => {
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  heartbeatTimer = setInterval(() => {
     const sec = Math.floor((Date.now() - state.startTime) / 1000);
-    document.getElementById('match-timer').textContent =
-      `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`;
-
-    if (state.isSolo) return;
-    const mySummary = {
-      id: state.id, name: state.name, team: state.team, hp: state.hp,
-      alive: state.alive, lat: state.lat, lon: state.lon, heading: state.heading
-    };
-    state.players[state.id] = mySummary;
-    if (state.isHost) sendNet({ type: 'world', players: state.players, grenades: state.activeGrenades, scores: state.scores });
-    else sendNet({ type: 'state', player: mySummary });
-  }, 150);
+    document.getElementById('match-timer').textContent = `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`;
+    if (!state.isSolo) publishMyPresence();
+  }, 220);
 }
 
 function checkOrientation() {
   document.getElementById('rotate-warning').classList.toggle('hidden', window.innerWidth >= window.innerHeight);
 }
 
-// ===== THREE.JS 3D WEAPONS, MEDKIT & GLB LOADER =====
+// ===== 3 REALISTIC BUILT-IN 3D WEAPONS (WELL-LIT) =====
 function initThreeJS() {
   if (typeof THREE === 'undefined') return;
   threeScene = new THREE.Scene();
-  threeCamera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 50);
+  threeCamera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 60);
   threeRenderer = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: true });
   threeRenderer.setSize(window.innerWidth, window.innerHeight);
   threeRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-  threeScene.add(new THREE.AmbientLight(0xffffff, 0.9));
-  const dir = new THREE.DirectionalLight(0xfff4e0, 1.6);
-  dir.position.set(2, 5, 4);
-  threeScene.add(dir);
+  // Bright tactical lighting from front-left & top so guns NEVER look flat black!
+  threeScene.add(new THREE.HemisphereLight(0xffffff, 0x334155, 1.3));
+  const frontLight = new THREE.DirectionalLight(0xfff7ed, 1.8);
+  frontLight.position.set(-2, 3, 4);
+  const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.8);
+  rimLight.position.set(3, 1, -2);
+  threeScene.add(frontLight, rimLight);
 
-  // Detailed Tactical Rifle Fallback
-  gunGroup = new THREE.Group();
-  const metal = new THREE.MeshStandardMaterial({ color: 0x262c34, metalness: 0.85, roughness: 0.3 });
-  const polymer = new THREE.MeshStandardMaterial({
-    color: state.equippedSkin.includes('Golden') ? 0xd97706 : 0x161a1f,
-    metalness: 0.5, roughness: 0.5
-  });
-  const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.095, 0.44), polymer);
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.42, 12), metal);
-  barrel.rotation.x = Math.PI / 2; barrel.position.set(0, 0.015, -0.4);
-  const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.065, 0.28), metal);
-  shroud.position.set(0, 0.01, -0.32);
-  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.17, 0.075), metal);
-  mag.position.set(0, -0.11, -0.05); mag.rotation.x = 0.22;
-  const sight = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.045, 0.09), metal);
-  sight.position.set(0, 0.07, 0.02);
-  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff2222 }));
-  dot.position.set(0, 0.075, 0.02);
+  weaponRig = new THREE.Group();
+  const isGold = state.equippedSkin.includes('Golden');
+  const steel = new THREE.MeshStandardMaterial({ color: isGold ? 0xf59e0b : 0x64748b, metalness: 0.8, roughness: 0.28 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.35 });
+  const tanBody = new THREE.MeshStandardMaterial({ color: isGold ? 0xd97706 : 0xc29b61, metalness: 0.25, roughness: 0.55 });
+  const akWood = new THREE.MeshStandardMaterial({ color: 0xb45309, metalness: 0.15, roughness: 0.6 });
+  const awpGreen = new THREE.MeshStandardMaterial({ color: 0x16a34a, metalness: 0.25, roughness: 0.45 });
+  const glassMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 });
+
+  // 1) M4A1
+  const m4 = new THREE.Group();
+  const m4Rec = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.09, 0.42), steel);
+  const m4Rail = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.065, 0.32), tanBody); m4Rail.position.set(0, 0.008, -0.34);
+  const m4Bar = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.28, 12), darkMetal);
+  m4Bar.rotation.x = Math.PI/2; m4Bar.position.set(0, 0.012, -0.58);
+  const m4Silencer = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.18, 12), darkMetal);
+  m4Silencer.rotation.x = Math.PI/2; m4Silencer.position.set(0, 0.012, -0.74);
+  const m4Mag = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.17, 0.07), darkMetal); m4Mag.position.set(0, -0.11, -0.04); m4Mag.rotation.x = 0.2;
+  const m4Holo = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.045, 0.08), darkMetal); m4Holo.position.set(0, 0.07, 0.02);
+  const m4Dot = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff2222 })); m4Dot.position.set(0, 0.075, 0.02);
+  m4.add(m4Rec, m4Rail, m4Bar, m4Silencer, m4Mag, m4Holo, m4Dot);
+
+  // 2) AK-47
+  const ak = new THREE.Group();
+  const akRec = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.085, 0.42), steel);
+  const akHand = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.068, 0.28), akWood); akHand.position.set(0, 0.005, -0.32);
+  const akBar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.36, 12), darkMetal);
+  akBar.rotation.x = Math.PI/2; akBar.position.set(0, 0.015, -0.58);
+  const akMag1 = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.12, 0.075), akWood); akMag1.position.set(0, -0.09, -0.05); akMag1.rotation.x = 0.25;
+  const akMag2 = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.11, 0.072), akWood); akMag2.position.set(0, -0.18, -0.09); akMag2.rotation.x = 0.55;
+  const akSight = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.03, 0.03), steel); akSight.position.set(0, 0.055, -0.72);
+  ak.add(akRec, akHand, akBar, akMag1, akMag2, akSight);
+  ak.visible = false;
+
+  // 3) AWP SNIPER
+  const awp = new THREE.Group();
+  const awpBody = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.095, 0.54), awpGreen);
+  const awpBar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.65, 12), steel);
+  awpBar.rotation.x = Math.PI/2; awpBar.position.set(0, 0.02, -0.55);
+  const awpBrake = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.038, 0.08), darkMetal); awpBrake.position.set(0, 0.02, -0.88);
+  const scopeTube = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.022, 0.34, 14), darkMetal);
+  scopeTube.rotation.x = Math.PI/2; scopeTube.position.set(0, 0.09, -0.05);
+  const scopeLens = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.04, 14), glassMat);
+  scopeLens.rotation.x = Math.PI/2; scopeLens.position.set(0, 0.09, -0.22);
+  awp.add(awpBody, awpBar, awpBrake, scopeTube, scopeLens);
+  awp.visible = false;
+
+  weaponMeshes = [m4, ak, awp];
 
   muzzleFlash = new THREE.Mesh(
-    new THREE.ConeGeometry(0.08, 0.28, 6),
-    new THREE.MeshBasicMaterial({ color: 0xffb703, transparent: true, opacity: 0.92 })
+    new THREE.ConeGeometry(0.09, 0.3, 6),
+    new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.95 })
   );
-  muzzleFlash.rotation.x = -Math.PI / 2; muzzleFlash.position.set(0, 0.015, -0.72);
+  muzzleFlash.rotation.x = -Math.PI/2; muzzleFlash.position.set(0, 0.015, -0.88);
   muzzleFlash.visible = false;
 
-  gunGroup.add(receiver, barrel, shroud, mag, sight, dot, muzzleFlash);
-  gunGroup.position.set(0.24, -0.22, -0.52);
-  threeScene.add(gunGroup);
+  weaponRig.add(m4, ak, awp, muzzleFlash);
+  weaponRig.position.set(0.24, -0.22, -0.52);
+  threeScene.add(weaponRig);
 
-  // 3D Medkit Box (Visible when healing!)
+  // 3D Medkit
   medkitGroup = new THREE.Group();
   const medBox = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.15, 0.09), new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 }));
   const crossMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
-  const c1 = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.03, 0.095), crossMat);
-  const c2 = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.09, 0.095), crossMat);
-  medkitGroup.add(medBox, c1, c2);
+  medkitGroup.add(medBox, new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.03, 0.095), crossMat), new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.09, 0.095), crossMat));
   medkitGroup.position.set(0, -0.06, -0.45);
   medkitGroup.visible = false;
   threeScene.add(medkitGroup);
-
-  // Optional: Load Real .glb 3D models if uploaded to GitHub models/ folder!
-  if (THREE.GLTFLoader) {
-    const loader = new THREE.GLTFLoader();
-    loader.load('models/m4a1.glb', gltf => {
-      customModels.m4 = gltf.scene;
-      gunGroup.clear();
-      customModels.m4.scale.set(0.25, 0.25, 0.25);
-      gunGroup.add(customModels.m4, muzzleFlash);
-    }, undefined, () => {});
-  }
 }
 
-function spawn3DGrenade() {
+function spawn3DGrenade(distMeters) {
   if (!threeScene) return;
   const gMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(0.055, 12, 12),
-    new THREE.MeshStandardMaterial({ color: 0x3f6212, metalness: 0.5 })
+    new THREE.SphereGeometry(0.07, 14, 14),
+    new THREE.MeshStandardMaterial({ color: 0x4d7c0f, metalness: 0.5, roughness: 0.4 })
   );
-  gMesh.position.set(0, -0.1, -0.5);
+  gMesh.position.set(0.15, -0.15, -0.4);
   threeScene.add(gMesh);
-  threeNades.push({ mesh: gMesh, vy: 0.055, vz: -0.15, life: 85 });
+  threeNades.push({ mesh: gMesh, vy: 0.065 + (distMeters * 0.002), vz: -(0.12 + distMeters * 0.008), life: 75 });
+}
+
+function spawn3DExplosion() {
+  if (!threeScene) return;
+  const fire = new THREE.Mesh(
+    new THREE.SphereGeometry(0.45, 16, 16),
+    new THREE.MeshBasicMaterial({ color: 0xff5500, transparent: true, opacity: 0.9 })
+  );
+  fire.position.set(0, -0.1, -4.5);
+  threeScene.add(fire);
+  threeExplosions.push({ mesh: fire, life: 22 });
 }
 
 async function initCamera() {
@@ -406,10 +466,9 @@ async function initCamera() {
       video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false
     });
-    video.srcObject = stream;
-    await video.play();
+    video.srcObject = stream; await video.play();
   } catch (e) {
-    alert('Camera blocked! Close floating windows and allow Camera.');
+    alert('Camera blocked! Close floating mini-windows and allow Camera.');
   }
 }
 
@@ -427,35 +486,29 @@ function initSensors() {
   const onOrient = e => {
     if (typeof e.webkitCompassHeading === 'number') state.heading = e.webkitCompassHeading;
     else if (e.alpha !== null) state.heading = (360 - e.alpha) % 360;
+    if (typeof e.beta === 'number') state.pitch = e.beta;
+
+    const dirs = ['N','NE','E','SE','S','SW','W','NW'];
+    const idx = Math.round(state.heading / 45) % 8;
+    document.getElementById('compass-text').textContent = `${dirs[idx]} ${Math.round(state.heading)}°`;
   };
   window.addEventListener('deviceorientationabsolute', onOrient);
   window.addEventListener('deviceorientation', onOrient);
 }
 
-// ===== FAST MEDIAPIPE AI POSE DETECTION =====
 function initAI() {
   const aiEl = document.getElementById('ai-status');
   try {
-    if (typeof Pose === 'undefined') { aiEl.textContent = 'AI: Unavailable'; return; }
-    poseAI = new Pose({
-      locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`
-    });
-    poseAI.setOptions({
-      modelComplexity: 0,
-      smoothLandmarks: true,
-      minDetectionConfidence: 0.45,
-      minTrackingConfidence: 0.45
-    });
+    if (typeof Pose === 'undefined') { aiEl.textContent = 'AI: Off'; return; }
+    poseAI = new Pose({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${f}` });
+    poseAI.setOptions({ modelComplexity: 0, smoothLandmarks: true, minDetectionConfidence: 0.45, minTrackingConfidence: 0.45 });
     poseAI.onResults(res => {
       state.landmarks = res.poseLandmarks || null;
       aiBusy = false;
       aiEl.textContent = 'AI Vision: ACTIVE';
-      aiEl.style.color = '#4ade80';
     });
-    aiEl.textContent = 'AI Vision: Ready';
-  } catch (e) {
-    aiEl.textContent = 'AI: Error';
-  }
+    aiEl.textContent = 'AI: Ready';
+  } catch (e) { aiEl.textContent = 'AI: Off'; }
 }
 
 // ===== GEO MATH =====
@@ -485,13 +538,14 @@ async function gameLoop() {
   arCanvas.height = window.innerHeight;
   arCtx.clearRect(0, 0, arCanvas.width, arCanvas.height);
 
-  if (threeRenderer && threeCamera && gunGroup) {
+  if (threeRenderer && threeCamera && weaponRig) {
     if (threeCanvas.width !== window.innerWidth || threeCanvas.height !== window.innerHeight) {
       threeCamera.aspect = window.innerWidth / window.innerHeight;
       threeCamera.updateProjectionMatrix();
       threeRenderer.setSize(window.innerWidth, window.innerHeight);
     }
-    gunGroup.visible = !state.isHealing;
+    const isAwpScope = state.aiming && state.weaponIdx === 2;
+    weaponRig.visible = !state.isHealing && !isAwpScope;
     medkitGroup.visible = state.isHealing;
     if (state.isHealing) medkitGroup.rotation.y += 0.03;
 
@@ -500,17 +554,24 @@ async function gameLoop() {
     const targetZ = state.aiming ? -0.35 : -0.52;
     const sway = Math.sin(Date.now() * 0.003) * 0.0035;
 
-    gunGroup.position.x += (targetX - gunGroup.position.x) * 0.25;
-    gunGroup.position.y += (targetY + sway - gunGroup.position.y) * 0.25;
-    gunGroup.position.z += (targetZ + gunRecoil - gunGroup.position.z) * 0.28;
-    gunGroup.rotation.x = gunRecoil * 0.9;
+    weaponRig.position.x += (targetX - weaponRig.position.x) * 0.25;
+    weaponRig.position.y += (targetY + sway - weaponRig.position.y) * 0.25;
+    weaponRig.position.z += (targetZ + gunRecoil - weaponRig.position.z) * 0.28;
+    weaponRig.rotation.x = gunRecoil * 0.9;
     gunRecoil *= 0.76;
 
     for (let i = threeNades.length - 1; i >= 0; i--) {
       const n = threeNades[i];
       n.mesh.position.y += n.vy; n.mesh.position.z += n.vz;
-      n.vy -= 0.0035; n.life--;
+      n.vy -= 0.004; n.life--;
       if (n.life <= 0) { threeScene.remove(n.mesh); threeNades.splice(i, 1); }
+    }
+    for (let i = threeExplosions.length - 1; i >= 0; i--) {
+      const ex = threeExplosions[i];
+      ex.mesh.scale.multiplyScalar(1.12);
+      ex.mesh.material.opacity *= 0.86;
+      ex.life--;
+      if (ex.life <= 0) { threeScene.remove(ex.mesh); threeExplosions.splice(i, 1); }
     }
     threeRenderer.render(threeScene, threeCamera);
   }
@@ -522,6 +583,7 @@ async function gameLoop() {
   }
 
   drawHitboxes();
+  if (state.aimingGrenade) drawFreeFireGrenadeArc();
   processGrenades();
   drawRadar(radarCtx, radarCanvas.width, radarCanvas.height);
   if (!document.getElementById('spectator-panel').classList.contains('hidden')) {
@@ -531,11 +593,49 @@ async function gameLoop() {
   requestAnimationFrame(gameLoop);
 }
 
+// ===== FREE FIRE 1:1 GRENADE TRAJECTORY ARC =====
+function drawFreeFireGrenadeArc() {
+  // Adjust distance using phone tilt (6m to 24m)
+  const tilt = Math.max(-25, Math.min(35, state.pitch || 0));
+  state.nadeThrowDist = Math.round(14 + tilt * 0.25);
+
+  const w = arCanvas.width, h = arCanvas.height;
+  const startX = w * 0.72, startY = h * 0.85;
+  const endX = w * 0.5, endY = h * (0.68 - (state.nadeThrowDist - 6) * 0.012);
+  const ctrlX = w * 0.62, ctrlY = endY - h * 0.24;
+
+  // Glowing Dotted Red Arc
+  arCtx.save();
+  arCtx.strokeStyle = 'rgba(239, 68, 68, 0.92)';
+  arCtx.lineWidth = 4;
+  arCtx.setLineDash([10, 8]);
+  arCtx.beginPath();
+  arCtx.moveTo(startX, startY);
+  arCtx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+  arCtx.stroke();
+  arCtx.setLineDash([]);
+
+  // Glowing Blast Ring at Target Spot
+  arCtx.strokeStyle = '#ef4444';
+  arCtx.fillStyle = 'rgba(239, 68, 68, 0.28)';
+  arCtx.lineWidth = 3;
+  arCtx.beginPath();
+  arCtx.ellipse(endX, endY, 44, 18, 0, 0, Math.PI * 2);
+  arCtx.fill();
+  arCtx.stroke();
+
+  arCtx.fillStyle = '#fef08a';
+  arCtx.font = 'bold 13px Arial';
+  arCtx.textAlign = 'center';
+  arCtx.fillText(`💣 ${state.nadeThrowDist}m (RELEASE TO THROW)`, endX, endY - 24);
+  arCtx.restore();
+}
+
 function normToScreen(nx, ny) {
   const vw = video.videoWidth || 1280, vh = video.videoHeight || 720;
   const cw = arCanvas.width, ch = arCanvas.height;
   const scale = Math.max(cw / vw, ch / vh);
-  return { x: (nx * vw) * scale + (cw - vw * scale) / 2, y: (ny * vh) * scale + (ch - vh * scale) / 2 };
+  return { x: (nx * vw)*scale + (cw - vw*scale)/2, y: (ny * vh)*scale + (ch - vh*scale)/2 };
 }
 
 function getActiveBoxes() {
@@ -544,25 +644,19 @@ function getActiveBoxes() {
   const nose = normToScreen(lm[0].x, lm[0].y);
   const lSh = lm[11], rSh = lm[12], lHip = lm[23], rHip = lm[24];
   let shW = 80;
-  if (lSh.visibility > 0.35 && rSh.visibility > 0.35) {
-    shW = Math.max(35, Math.abs(normToScreen(lSh.x, lSh.y).x - normToScreen(rSh.x, rSh.y).x));
-  }
+  if (lSh.visibility > 0.35 && rSh.visibility > 0.35) shW = Math.max(35, Math.abs(normToScreen(lSh.x, lSh.y).x - normToScreen(rSh.x, rSh.y).x));
   const headR = shW * 0.42;
   const headBox = { x: nose.x - headR, y: nose.y - headR, w: headR * 2, h: headR * 2 };
   const bodyTop = nose.y + headR;
   let bodyBottom = bodyTop + shW * 1.6;
-  if (lHip.visibility > 0.3 && rHip.visibility > 0.3) {
-    bodyBottom = Math.max(bodyTop + 40, normToScreen(lHip.x, lHip.y).y + 25);
-  }
-  const bodyBox = { x: nose.x - shW * 0.65, y: bodyTop, w: shW * 1.3, h: bodyBottom - bodyTop };
-  return { headBox, bodyBox };
+  if (lHip.visibility > 0.3 && rHip.visibility > 0.3) bodyBottom = Math.max(bodyTop + 40, normToScreen(lHip.x, lHip.y).y + 25);
+  return { headBox, bodyBox: { x: nose.x - shW * 0.65, y: bodyTop, w: shW * 1.3, h: bodyBottom - bodyTop } };
 }
 
 function drawHitboxes() {
   const boxes = getActiveBoxes();
   if (!boxes) return;
-  arCtx.strokeStyle = 'rgba(239, 68, 68, 0.7)';
-  arCtx.lineWidth = 1.5;
+  arCtx.strokeStyle = 'rgba(239, 68, 68, 0.7)'; arCtx.lineWidth = 1.5;
   arCtx.strokeRect(boxes.headBox.x, boxes.headBox.y, boxes.headBox.w, boxes.headBox.h);
   arCtx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
   arCtx.strokeRect(boxes.bodyBox.x, boxes.bodyBox.y, boxes.bodyBox.w, boxes.bodyBox.h);
@@ -578,29 +672,20 @@ function spawnDamagePop(dmg, isHead) {
   setTimeout(() => el.remove(), 800);
 }
 
-// ===== SHOOTING (AUTO M4A1 vs SLOW BOLT AWP) =====
+// ===== SHOOTING & WEAPON SWITCHING =====
 function fireOneShot() {
   if (!state.alive || state.isHealing) return;
   const wpn = state.weapons[state.weaponIdx];
   const now = Date.now();
   if (now - state.lastShotAt < wpn.fireRate) return;
+  if (wpn.mag <= 0) { playSound('reload'); addKillfeed('Empty! Press RELOAD'); stopAutoFire(); return; }
 
-  if (wpn.mag <= 0) {
-    playSound('reload');
-    addKillfeed('Empty! Press RELOAD');
-    stopAutoFire();
-    return;
-  }
-
-  state.lastShotAt = now;
-  wpn.mag--;
-  playSound(wpn.name.includes('AWP') ? 'awp' : 'm4');
-  if (navigator.vibrate) navigator.vibrate(wpn.name.includes('AWP') ? 90 : 30);
-  gunRecoil = wpn.name.includes('AWP') ? 0.14 : 0.065;
-
+  state.lastShotAt = now; wpn.mag--;
+  playSound(wpn.id);
+  if (navigator.vibrate) navigator.vibrate(wpn.id === 'awp' ? 95 : 30);
+  gunRecoil = wpn.id === 'awp' ? 0.16 : 0.065;
   if (muzzleFlash) {
-    muzzleFlash.visible = true;
-    muzzleFlash.rotation.z = Math.random() * Math.PI;
+    muzzleFlash.visible = true; muzzleFlash.rotation.z = Math.random() * Math.PI;
     setTimeout(() => { if (muzzleFlash) muzzleFlash.visible = false; }, 55);
   }
   updateHud();
@@ -610,16 +695,14 @@ function fireOneShot() {
   if (!boxes) return;
 
   let hitType = null;
-  const h = boxes.headBox, b = boxes.bodyBox;
-  if (cx >= h.x && cx <= h.x + h.w && cy >= h.y && cy <= h.y + h.h) hitType = 'head';
-  else if (cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) hitType = 'body';
+  if (cx >= boxes.headBox.x && cx <= boxes.headBox.x + boxes.headBox.w && cy >= boxes.headBox.y && cy <= boxes.headBox.y + boxes.headBox.h) hitType = 'head';
+  else if (cx >= boxes.bodyBox.x && cx <= boxes.bodyBox.x + boxes.bodyBox.w && cy >= boxes.bodyBox.y && cy <= boxes.bodyBox.y + boxes.bodyBox.h) hitType = 'body';
   if (!hitType) return;
 
   const dmg = hitType === 'head' ? wpn.headDmg : wpn.bodyDmg;
   const hm = document.getElementById('hit-marker');
   hm.style.color = hitType === 'head' ? '#facc15' : '#ef4444';
-  hm.classList.remove('hidden');
-  setTimeout(() => hm.classList.add('hidden'), 140);
+  hm.classList.remove('hidden'); setTimeout(() => hm.classList.add('hidden'), 140);
   spawnDamagePop(dmg, hitType === 'head');
   if (hitType === 'head') playSound('headshot');
 
@@ -642,74 +725,78 @@ function fireOneShot() {
       shooterId: state.id, shooterName: state.name, shooterTeam: state.team,
       dmg, isHeadshot: hitType === 'head'
     });
-    if (state.isHost) addKillfeed(`${state.name} 🔫 ${target.name} (-${dmg})`);
+    addKillfeed(`${state.name} 🔫 ${target.name} (-${dmg})`);
   }
 }
 
 const fireBtn = document.getElementById('btn-fire');
-function stopAutoFire() {
-  if (fireInterval) { clearInterval(fireInterval); fireInterval = null; }
-}
+function stopAutoFire() { if (fireInterval) { clearInterval(fireInterval); fireInterval = null; } }
 fireBtn.addEventListener('pointerdown', e => {
-  e.preventDefault();
-  fireOneShot();
+  e.preventDefault(); fireOneShot();
   const wpn = state.weapons[state.weaponIdx];
-  if (wpn.auto) {
-    stopAutoFire();
-    fireInterval = setInterval(fireOneShot, wpn.fireRate);
-  }
+  if (wpn.auto) { stopAutoFire(); fireInterval = setInterval(fireOneShot, wpn.fireRate); }
 });
 ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => fireBtn.addEventListener(ev, stopAutoFire));
 
-// ===== FREE FIRE STYLE MEDKIT (3.5s, LOCKS WEAPONS) =====
-document.getElementById('btn-medkit').onclick = () => {
-  if (!state.alive || state.isHealing || state.medkits <= 0 || state.hp >= 100) return;
-  state.isHealing = true;
-  stopAutoFire();
-  fireBtn.classList.add('locked');
-  document.getElementById('fire-label').textContent = 'HEAL';
-  const overlay = document.getElementById('heal-overlay');
-  const bar = document.getElementById('heal-bar');
-  const secEl = document.getElementById('heal-sec');
-  overlay.classList.remove('hidden');
+// Quick 3 Weapon Slots
+document.querySelectorAll('.wpn-slot').forEach(btn => {
+  btn.onclick = () => {
+    stopAutoFire();
+    state.weaponIdx = Number(btn.dataset.idx);
+    document.querySelectorAll('.wpn-slot').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    weaponMeshes.forEach((m, i) => { m.visible = (i === state.weaponIdx); });
+    updateAimZoom();
+    updateHud();
+  };
+});
 
-  const start = Date.now(), dur = 3500;
-  healTimer = setInterval(() => {
-    const elapsed = Date.now() - start;
-    const pct = Math.min(100, (elapsed / dur) * 100);
-    bar.style.width = pct + '%';
-    secEl.textContent = Math.max(0, (dur - elapsed) / 1000).toFixed(1) + 's';
+function updateAimZoom() {
+  const wpn = state.weapons[state.weaponIdx];
+  document.getElementById('crosshair').classList.toggle('aiming', state.aiming);
+  document.getElementById('sniper-scope-overlay').classList.toggle('hidden', !(state.aiming && wpn.id === 'awp'));
+  video.style.transform = `scale(${state.aiming ? wpn.zoom : 1})`;
+}
 
-    if (elapsed >= dur) {
-      clearInterval(healTimer);
-      state.isHealing = false;
-      state.medkits--;
-      state.hp = Math.min(100, state.hp + 60);
-      playSound('heal');
-      overlay.classList.add('hidden');
-      fireBtn.classList.remove('locked');
-      document.getElementById('fire-label').textContent = 'FIRE';
-      updateHud();
-      addKillfeed('➕ Medkit applied (+60 HP)');
-    }
-  }, 50);
+document.getElementById('btn-aim').onclick = (e) => {
+  state.aiming = !state.aiming;
+  e.target.classList.toggle('active', state.aiming);
+  updateAimZoom();
 };
 
-// ===== GRENADES (SAFE DISTANCE IN SOLO/INDOOR) =====
-document.getElementById('btn-grenade').onclick = () => {
+// ===== FREE FIRE HOLD-TO-AIM GRENADE =====
+const nadeBtn = document.getElementById('btn-grenade');
+nadeBtn.addEventListener('pointerdown', e => {
+  e.preventDefault();
   if (!state.alive || state.isHealing || state.grenades <= 0) return;
-  state.grenades--; updateHud(); spawn3DGrenade();
-  const landing = projectPoint(state.lat || 0, state.lon || 0, state.heading, 14);
-  const nade = { id: 'n-' + Date.now(), lat: landing.lat, lon: landing.lon, explodeAt: Date.now() + 2500, ownerId: state.id, ownerName: state.name };
+  state.aimingGrenade = true;
+  nadeBtn.classList.add('active');
+});
+
+function releaseGrenade() {
+  if (!state.aimingGrenade) return;
+  state.aimingGrenade = false;
+  nadeBtn.classList.remove('active');
+  if (!state.alive || state.grenades <= 0) return;
+
+  state.grenades--; updateHud();
+  spawn3DGrenade(state.nadeThrowDist);
+  const landing = projectPoint(state.lat || 0, state.lon || 0, state.heading, state.nadeThrowDist);
+  const nade = {
+    id: 'n-' + Date.now(), lat: landing.lat, lon: landing.lon,
+    dist: state.nadeThrowDist, explodeAt: Date.now() + 2500,
+    ownerId: state.id, ownerName: state.name, ownerTeam: state.team
+  };
   state.activeGrenades.push(nade);
   sendNet({ type: 'grenade', grenade: nade });
-  addKillfeed('💣 FRAG GRENADE THROWN!');
-};
+  addKillfeed(`💣 Grenade thrown (${state.nadeThrowDist}m)!`);
+}
+['pointerup', 'pointercancel'].forEach(ev => nadeBtn.addEventListener(ev, releaseGrenade));
 
 document.getElementById('btn-flash').onclick = () => {
   if (!state.alive || state.isHealing || state.flashes <= 0) return;
-  state.flashes--; updateHud(); spawn3DGrenade();
-  sendNet({ type: 'flash', ownerId: state.id });
+  state.flashes--; updateHud(); spawn3DGrenade(10);
+  sendNet({ type: 'flash' });
   addKillfeed('⚡ FLASHBANG THROWN!');
 };
 
@@ -726,36 +813,41 @@ function processGrenades() {
     if (now >= g.explodeAt) {
       state.activeGrenades.splice(i, 1);
       playSound('explosion');
+      spawn3DExplosion();
       if (navigator.vibrate) navigator.vibrate([120, 40, 180]);
-      // Don't accidentally kill yourself indoors/solo due to GPS drift
       if (!state.isSolo && g.ownerId !== state.id) {
         const dist = state.indoorMode ? 3 : haversineMeters(state.lat, state.lon, g.lat, g.lon);
-        if (dist <= 7 && state.alive) {
-          applyDamage(Math.max(25, Math.round(100 - dist * 12)), `${g.ownerName}'s Grenade`, g.ownerTeam || 'TR', false);
-        }
+        if (dist <= 7 && state.alive) applyDamage(Math.max(25, Math.round(100 - dist * 12)), `${g.ownerName}'s Grenade`, g.ownerTeam, false);
       }
       addKillfeed(`💥 ${g.ownerName}'s Grenade Exploded!`);
     }
   }
 }
 
-// ===== CONTROLS & DEATH =====
-document.getElementById('btn-aim').onclick = (e) => {
-  state.aiming = !state.aiming;
-  e.target.classList.toggle('active', state.aiming);
-  document.getElementById('crosshair').classList.toggle('aiming', state.aiming);
-  video.style.transform = `scale(${state.aiming ? state.weapons[state.weaponIdx].zoom : 1})`;
+// ===== FREE FIRE MEDKIT =====
+document.getElementById('btn-medkit').onclick = () => {
+  if (!state.alive || state.isHealing || state.medkits <= 0 || state.hp >= 100) return;
+  state.isHealing = true; stopAutoFire();
+  fireBtn.classList.add('locked'); document.getElementById('fire-label').textContent = 'HEAL';
+  const overlay = document.getElementById('heal-overlay'), bar = document.getElementById('heal-bar'), secEl = document.getElementById('heal-sec');
+  overlay.classList.remove('hidden');
+
+  const start = Date.now(), dur = 3500;
+  healTimer = setInterval(() => {
+    const elapsed = Date.now() - start;
+    bar.style.width = Math.min(100, (elapsed / dur) * 100) + '%';
+    secEl.textContent = Math.max(0, (dur - elapsed) / 1000).toFixed(1) + 's';
+    if (elapsed >= dur) {
+      clearInterval(healTimer);
+      state.isHealing = false; state.medkits--; state.hp = Math.min(100, state.hp + 60);
+      playSound('heal'); overlay.classList.add('hidden');
+      fireBtn.classList.remove('locked'); document.getElementById('fire-label').textContent = 'FIRE';
+      updateHud(); addKillfeed('➕ Medkit used (+60 HP)');
+    }
+  }, 50);
 };
 
-document.getElementById('btn-switch-wpn').onclick = () => {
-  stopAutoFire();
-  state.weaponIdx = (state.weaponIdx + 1) % state.weapons.length;
-  const wpn = state.weapons[state.weaponIdx];
-  document.getElementById('crosshair').classList.toggle('sniper-zoom', wpn.name.includes('AWP'));
-  if (state.aiming) video.style.transform = `scale(${wpn.zoom})`;
-  updateHud();
-};
-
+// ===== RELOAD, INDOOR, DAMAGE & SPECTATOR =====
 document.getElementById('btn-reload').onclick = () => {
   const wpn = state.weapons[state.weaponIdx];
   const take = Math.min(wpn.maxMag - wpn.mag, wpn.reserve);
@@ -775,28 +867,21 @@ function applyDamage(dmg, attackerName, attackerTeam, isHead) {
   updateHud();
   if (navigator.vibrate) navigator.vibrate(150);
   const flash = document.getElementById('damage-flash');
-  flash.classList.remove('hidden');
-  setTimeout(() => flash.classList.add('hidden'), 260);
+  flash.classList.remove('hidden'); setTimeout(() => flash.classList.add('hidden'), 260);
 
   if (state.hp <= 0) {
-    state.alive = false;
-    stopAutoFire();
+    state.alive = false; stopAutoFire();
     if (healTimer) clearInterval(healTimer);
     state.isHealing = false;
     document.getElementById('heal-overlay').classList.add('hidden');
     document.getElementById('killed-by-text').textContent = `Eliminated by ${attackerName}${isHead ? ' (HEADSHOT)' : ''}`;
     document.getElementById('death-screen').classList.remove('hidden');
 
-    // Broadcast kill immediately for Scoreboard & Kill sound!
     const killTeam = attackerTeam || (state.team === 'SF' ? 'TR' : 'SF');
-    if (state.isHost) {
-      state.scores[killTeam] = (state.scores[killTeam] || 0) + 1;
-      updateScoreboard();
-      playSound('kill');
-      sendNet({ type: 'scores', scores: state.scores });
-    } else {
-      sendNet({ type: 'kill', killerName: attackerName, killerTeam: killTeam, victimName: state.name });
-    }
+    state.scores[killTeam] = (state.scores[killTeam] || 0) + 1;
+    updateScoreboard();
+    playSound('kill');
+    sendNet({ type: 'kill', killerName: attackerName, killerTeam: killTeam, victimName: state.name });
   }
 }
 
@@ -807,7 +892,6 @@ document.getElementById('btn-respawn').onclick = () => {
   document.getElementById('spectator-panel').classList.add('hidden');
   updateHud();
 };
-
 document.getElementById('btn-spectate').onclick = () => document.getElementById('spectator-panel').classList.remove('hidden');
 document.getElementById('btn-close-spec').onclick = () => document.getElementById('spectator-panel').classList.add('hidden');
 
@@ -816,8 +900,7 @@ function updateTeammateList() {
   list.innerHTML = '';
   Object.values(state.players).forEach(p => {
     if (p.team !== state.team) return;
-    const div = document.createElement('div');
-    div.className = 'tm-card';
+    const div = document.createElement('div'); div.className = 'tm-card';
     div.innerHTML = `<span>${p.name}</span><span style="color:${p.alive ? '#4ade80' : '#ef4444'}">${p.alive ? p.hp + ' HP' : 'DEAD'}</span>`;
     list.appendChild(div);
   });
@@ -862,6 +945,5 @@ function addKillfeed(text) {
   const kf = document.getElementById('killfeed');
   const div = document.createElement('div');
   div.className = 'kf-msg'; div.textContent = text;
-  kf.prepend(div);
-  setTimeout(() => div.remove(), 3500);
-    }
+  kf.prepend(div); setTimeout(() => div.remove(), 3500);
+  }
